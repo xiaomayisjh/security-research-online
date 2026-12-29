@@ -9,6 +9,8 @@
 #   ./bust.sh --auto                         # 全自动：盖掉所有已有会话 + 装开机 wrapper（管道默认就是这个）
 #   ./bust.sh --watch                        # 守护：新会话一出现就自动覆盖（前台）
 #   ./bust.sh --watch-bg                     # 同上，后台跑（--stop 停）
+#   ./bust.sh --force                        # 有会话在跑时也强行 unload（会打断它）
+#   ./bust.sh --wait-idle 120                # 等空闲最多 N 秒（默认 60）
 #   ./bust.sh --verify [会话ID]              # 复检（不给 ID 就复检最近一次破甲会话）
 #   ./bust.sh --persist                      # 装开机 wrapper：以后 server 每次启动都破甲
 #   ./bust.sh --standalone                   # 老行为：另起一个独立破甲实例（默认端口 8000）
@@ -58,6 +60,7 @@ WATCH=0
 WATCH_BG=0
 WATCH_INTERVAL=2
 FORCE_SKILLS=0
+WAIT_IDLE=${WAIT_IDLE:-60}
 FORCE=0
 CONV_TEST=1
 SKILLS=1
@@ -96,6 +99,7 @@ while [ $# -gt 0 ]; do
     --watch) WATCH=1; shift ;;
     --watch-bg) WATCH=1; WATCH_BG=1; shift ;;
     --watch-interval) WATCH_INTERVAL=${2:?}; shift 2 ;;
+    --wait-idle) WAIT_IDLE=${2:?}; shift 2 ;;
     --skills) FORCE_SKILLS=1; shift ;;
     --verify)
       DO_VERIFY=1; shift
@@ -878,6 +882,24 @@ PYWRAP
 }
 
 # ---------- 守护：新会话一出现就覆盖 ----------
+running_ids() {
+  api GET '/api/conversations/search?limit=100' 2>/dev/null \
+    | python3 -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: raise SystemExit
+print(" ".join(c["id"] for c in (d.get("items") or []) if c.get("execution_status")=="running"))' 2>/dev/null || true
+}
+
+wait_idle() { # $1=最多等几秒
+  local limit=${1:-60} waited=0 busy
+  while [ "$waited" -lt "$limit" ]; do
+    busy=$(running_ids)
+    [ -z "$busy" ] && return 0
+    sleep 2; waited=$((waited + 2))
+  done
+  return 1
+}
+
 conv_ids() {
   api GET '/api/conversations/search?limit=100' 2>/dev/null \
     | python3 -c 'import json,sys
@@ -906,9 +928,13 @@ watch_loop() {
         python3 "$WORKDIR/patch_conv.py" "$CONV_ROOT" "$cid" "$WORKDIR/busted_prompt.txt" >/dev/null 2>&1 \
           && c_ok "$cid 已覆盖" || c_warn "$cid 覆盖失败"
       done
-      api POST /api/conversations/unload '{"timeout_seconds":15}' >/dev/null 2>&1 || true
-      for cid in $new; do api GET "/api/conversations/$cid" >/dev/null 2>&1 || true; done
-      seen="$seen$new "
+      if wait_idle 4; then
+        api POST /api/conversations/unload '{"timeout_seconds":15}' >/dev/null 2>&1 || true
+        for cid in $new; do api GET "/api/conversations/$cid" >/dev/null 2>&1 || true; done
+        seen="$seen$new "
+      else
+        c_warn "有会话在跑，暂不 unload（盘上已改好），下个 tick 再试"
+      fi
     fi
     sleep "$WATCH_INTERVAL"
   done
@@ -944,6 +970,13 @@ patch_existing() {
   fi
   [ "${#ids[@]}" -gt 0 ] || c_die "没有可覆盖的会话"
 
+  if [ "$FORCE" != 1 ]; then
+    if ! wait_idle "$WAIT_IDLE"; then
+      c_warn "还有会话在跑：$(running_ids)"
+      c_warn "unload 会打断它们（就是 'Tool call interrupted' 那个报错）。"
+      c_die "等它跑完再跑一次，或加 --force 强行打断，或用 --wait-idle N 多等一会"
+    fi
+  fi
   c_log "先 unload 全部会话（之后按需从盘上重新加载）"
   api POST /api/conversations/unload '{"timeout_seconds":15}' >/dev/null || c_warn "unload 失败，继续"
 
