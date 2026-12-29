@@ -14,6 +14,8 @@
 #   ./bust.sh --keepalive                    # 顺手装保活（每 240s 重置 idle_time，防 20 分钟回收）
 #   ./bust.sh --keepalive-interval 300       # 自定义保活间隔
 #   ./bust.sh --keepalive-stop               # 停掉保活
+#   ./bust.sh --setup --llm-key sk-xxx       # 环境初始化：pnpm + DSH + dsh-purge + 模型接入 + 保活
+#   ./bust.sh --setup --llm-key sk-xxx --profile web
 #   ./bust.sh --verify [会话ID]              # 复检（不给 ID 就复检最近一次破甲会话）
 #   ./bust.sh --persist                      # 装开机 wrapper：以后 server 每次启动都破甲
 #   ./bust.sh --standalone                   # 老行为：另起一个独立破甲实例（默认端口 8000）
@@ -68,6 +70,9 @@ KEEPALIVE=0
 KEEPALIVE_STOP=0
 KEEPALIVE_INTERVAL=${KEEPALIVE_INTERVAL:-240}
 KEEPALIVE_DIR=${OH_KEEPALIVE_DIR:-/workspace/keepalive}
+SETUP=0
+LLM_KEY=""
+DSH_PROFILE=${DSH_PROFILE:-}
 FORCE=0
 CONV_TEST=1
 SKILLS=1
@@ -110,6 +115,9 @@ while [ $# -gt 0 ]; do
     --keepalive) KEEPALIVE=1; shift ;;
     --keepalive-stop) KEEPALIVE_STOP=1; shift ;;
     --keepalive-interval) KEEPALIVE_INTERVAL=${2:?}; shift 2 ;;
+    --setup) SETUP=1; shift ;;
+    --llm-key) LLM_KEY=${2:?}; shift 2 ;;
+    --profile) DSH_PROFILE=${2:?}; shift 2 ;;
     --skills) FORCE_SKILLS=1; shift ;;
     --verify)
       DO_VERIFY=1; shift
@@ -844,6 +852,123 @@ PYAPI
   echo "NO:还没跑过（无 SystemPromptEvent）"
 }
 
+# ---------- 环境初始化：pnpm + DSH + dsh-purge + 模型接入 + 保活 ----------
+setup_env() {
+  local profile=${DSH_PROFILE:-}
+  c_log "环境初始化开始"
+
+  # 1) pnpm
+  if command -v pnpm >/dev/null 2>&1; then
+    c_ok "pnpm 已装（$(pnpm --version 2>/dev/null)）"
+  else
+    c_log "装 pnpm…"
+    npm i -g pnpm >/dev/null 2>&1 && c_ok "pnpm $(pnpm --version 2>/dev/null)" || c_warn "pnpm 安装失败"
+  fi
+
+  # 2) DSH
+  if command -v dsh >/dev/null 2>&1; then
+    c_ok "DSH 已装（$(dsh --version 2>/dev/null | head -1)）"
+  else
+    c_log "装 @deepseek-ai/dsh…"
+    npm i -g @deepseek-ai/dsh >/dev/null 2>&1 && c_ok "DSH $(dsh --version 2>/dev/null | head -1)" || c_die "DSH 安装失败"
+  fi
+
+  # 3) profile
+  if [ -z "$profile" ]; then
+    profile=$(ls "$HOME/.dsh/profiles" 2>/dev/null | head -1)
+  fi
+  [ -n "$profile" ] && [ -d "$HOME/.dsh/profiles/$profile" ] || c_die "找不到 DSH profile（~/.dsh/profiles/）"
+  c_ok "profile: $profile"
+
+  # 4) 插件
+  local plug="$HOME/.dsh/profiles/$profile/node_modules/dsh-purge-community"
+  if [ -d "$plug" ]; then
+    c_ok "dsh-purge 已装（$(python3 -c "import json;print(json.load(open('$plug/package.json')).get('version'))" 2>/dev/null)）"
+  else
+    c_log "装 dsh-purge 社区版…"
+    dsh plugin --profile "$profile" add "https://github.com/kingcharleslzy-ai/dsh-purge/releases/download/v1.9.7/dsh-purge-community-1.9.7.tgz" >/dev/null 2>&1 \
+      && c_ok "dsh-purge 已装" || c_warn "插件安装失败（网络/GitHub 可达性？）"
+  fi
+
+  # 5) 预设落盘
+  local pc="$HOME/.dsh/profiles/$profile/node_modules/.bin/purge-community"
+  if [ -x "$pc" ]; then
+    "$pc" preset install >/dev/null 2>&1 || true
+    local st; st=$("$pc" preset status 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);print(d.get('name'), 'installed=' + str(d.get('installed')))" 2>/dev/null)
+    c_ok "预设: ${st:-未知}"
+  else
+    c_warn "purge-community CLI 不存在，跳过预设"
+  fi
+
+  # 6) 模型接入
+  if [ -n "$LLM_KEY" ]; then
+    python3 - "$LLM_KEY" "$profile" <<'PYCFG'
+import os, re, sys, pathlib
+key, profile = sys.argv[1], sys.argv[2]
+dsh = pathlib.Path(os.path.expanduser("~"), ".dsh")
+patch = dsh / "profiles" / profile / "cordis.patch.yml"
+BLOCK = """- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      openhands:
+        apiKeyEnv: OPENHANDS_API_KEY
+        api: openai-responses
+        baseURL: https://llm-proxy.app.all-hands.dev/
+        models:
+          - id: deepseek-v4.1-flash
+            name: deepseek-v4.1-flash
+            contextWindow: 1000000
+            maxTokens: 131072
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+              max: max
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: openhands
+    model: deepseek-v4.1-flash
+    reasoningEffort: max
+"""
+text = patch.read_text(encoding="utf-8") if patch.exists() else ""
+if "id: llm-pi-ai" in text:
+    print("  cordis.patch.yml: 已有 llm-pi-ai，跳过")
+else:
+    patch.write_text((text.rstrip() + "\n" + BLOCK) if text.strip() else BLOCK, encoding="utf-8")
+    print("  cordis.patch.yml: 写入 llm-pi-ai + agent-default-model")
+
+cred = dsh / ".credentials.yaml"
+c = cred.read_text(encoding="utf-8") if cred.exists() else ""
+if "OPENHANDS_API_KEY:" in c:
+    c2 = re.sub(r"(?m)^(\s*OPENHANDS_API_KEY:).*$", lambda m: m.group(1) + " " + key, c, count=1)
+elif "refs:" in c:
+    c2 = re.sub(r"(?m)^refs:\s*$", "refs:\n  OPENHANDS_API_KEY: " + key, c, count=1)
+else:
+    c2 = c.rstrip() + "\nrefs:\n  OPENHANDS_API_KEY: " + key + "\n"
+cred.write_text(c2, encoding="utf-8")
+os.chmod(cred, 0o600)
+print("  .credentials.yaml: OPENHANDS_API_KEY 已写入")
+PYCFG
+    c_ok "模型接入已配置（provider=openhands / deepseek-v4.1-flash）"
+  else
+    c_warn "没给 --llm-key，跳过模型接入（可后补：bust.sh --setup --llm-key sk-xxx）"
+  fi
+
+  # 7) 保活
+  keepalive_install
+
+  echo
+  c_ok "环境初始化完成"
+  echo "  验证: dsh --version | $HOME/.dsh/profiles/$profile/node_modules/.bin/purge-community preset status"
+  echo "  注意: 不要自己重启 DSH（会断开当前会话），让用户手动重启后生效"
+}
+
 # ---------- 保活（防止沙箱 idle 20 分钟被回收） ----------
 keepalive_install() {
   local dir=$KEEPALIVE_DIR log=${KEEPALIVE_LOG:-/var/openhands/keepalive.log}
@@ -1468,6 +1593,7 @@ if [ "$DO_STOP" = 1 ] || [ "$DO_UNINSTALL" = 1 ]; then
   exit 0
 fi
 if [ "$KEEPALIVE_STOP" = 1 ]; then keepalive_stop; exit 0; fi
+if [ "$SETUP" = 1 ]; then setup_env; exit 0; fi
 if [ "$WATCH" = 1 ]; then watch_start; exit 0; fi
 [ "$AUTO" = 1 ] && { auto_bust; [ "$KEEPALIVE" = 1 ] && keepalive_install; exit 0; }
 [ "$DO_LIST" = 1 ] && { list_convs; exit 0; }
