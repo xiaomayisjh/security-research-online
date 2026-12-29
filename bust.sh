@@ -1051,7 +1051,7 @@ KEEPALIVE_STATUS
   local idle
   idle=$(curl -sS -m 5 http://127.0.0.1:60000/server_info 2>/dev/null | sed -n 's/.*"idle_time": *\([0-9.]*\).*/\1/p')
   echo "  当前 idle=${idle:-?}s（回收阈值 1200s）"
-  echo "  状态: $dir/status.sh   停止: $SELF --keepalive-stop"
+  echo "  状态: $dir/status.sh   停止: bust.sh --keepalive-stop"
 }
 
 keepalive_stop() {
