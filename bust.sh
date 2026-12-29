@@ -1131,19 +1131,33 @@ while :; do
     new="$new $id"
   done
   if [ -n "$new" ]; then
+    need=""
     for id in $new; do
       if python3 "$DIR/patch_conv.py" "$ROOT" "$id" "$DIR/busted_prompt.txt" >/dev/null 2>&1; then
         log "patched $id"
       else
         log "patch failed $id"
       fi
+      d="$ROOT/$(printf '%s' "$id" | tr -d '-')"
+      ls "$d"/events/event-*.json >/dev/null 2>&1 && need="$need $id"
     done
-    curl -sS -m 15 -X POST -H "X-Session-API-Key: $(key)" -H 'Content-Type: application/json' \
-      -d '{"timeout_seconds":15}' "$BASE/api/conversations/unload" >/dev/null 2>&1 || true
-    for id in $new; do
-      curl -sS -m 10 -H "X-Session-API-Key: $(key)" "$BASE/api/conversations/$id" >/dev/null 2>&1 || true
-    done
-    seen="$seen$new "
+    busy=$(curl -sS -m 10 -H "X-Session-API-Key: $(key)" "$BASE/api/conversations/search?limit=100" 2>/dev/null \
+      | python3 -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: raise SystemExit
+print(" ".join(c["id"] for c in (d.get("items") or []) if c.get("execution_status")=="running"))' 2>/dev/null)
+    if [ -n "$busy" ]; then
+      # 有会话在跑：绝不 unload（会打断工具调用），下个 tick 再试
+      log "defer:$new (running:$busy)"
+    else
+      curl -sS -m 15 -X POST -H "X-Session-API-Key: $(key)" -H 'Content-Type: application/json' \
+        -d '{"timeout_seconds":15}' "$BASE/api/conversations/unload" >/dev/null 2>&1 || true
+      for id in $new; do
+        curl -sS -m 10 -H "X-Session-API-Key: $(key)" "$BASE/api/conversations/$id" >/dev/null 2>&1 || true
+      done
+      seen="$seen$new "
+      log "reloaded:$new"
+    fi
   fi
   sleep "$INTERVAL"
 done
