@@ -11,6 +11,9 @@
 #   ./bust.sh --watch-bg                     # 同上，后台跑（--stop 停）
 #   ./bust.sh --force                        # 有会话在跑时也强行 unload（会打断它）
 #   ./bust.sh --wait-idle 120                # 等空闲最多 N 秒（默认 60）
+#   ./bust.sh --keepalive                    # 顺手装保活（每 240s 重置 idle_time，防 20 分钟回收）
+#   ./bust.sh --keepalive-interval 300       # 自定义保活间隔
+#   ./bust.sh --keepalive-stop               # 停掉保活
 #   ./bust.sh --verify [会话ID]              # 复检（不给 ID 就复检最近一次破甲会话）
 #   ./bust.sh --persist                      # 装开机 wrapper：以后 server 每次启动都破甲
 #   ./bust.sh --standalone                   # 老行为：另起一个独立破甲实例（默认端口 8000）
@@ -61,6 +64,10 @@ WATCH_BG=0
 WATCH_INTERVAL=2
 FORCE_SKILLS=0
 WAIT_IDLE=${WAIT_IDLE:-60}
+KEEPALIVE=0
+KEEPALIVE_STOP=0
+KEEPALIVE_INTERVAL=${KEEPALIVE_INTERVAL:-240}
+KEEPALIVE_DIR=${OH_KEEPALIVE_DIR:-/workspace/keepalive}
 FORCE=0
 CONV_TEST=1
 SKILLS=1
@@ -100,6 +107,9 @@ while [ $# -gt 0 ]; do
     --watch-bg) WATCH=1; WATCH_BG=1; shift ;;
     --watch-interval) WATCH_INTERVAL=${2:?}; shift 2 ;;
     --wait-idle) WAIT_IDLE=${2:?}; shift 2 ;;
+    --keepalive) KEEPALIVE=1; shift ;;
+    --keepalive-stop) KEEPALIVE_STOP=1; shift ;;
+    --keepalive-interval) KEEPALIVE_INTERVAL=${2:?}; shift 2 ;;
     --skills) FORCE_SKILLS=1; shift ;;
     --verify)
       DO_VERIFY=1; shift
@@ -834,6 +844,96 @@ PYAPI
   echo "NO:还没跑过（无 SystemPromptEvent）"
 }
 
+# ---------- 保活（防止沙箱 idle 20 分钟被回收） ----------
+keepalive_install() {
+  local dir=$KEEPALIVE_DIR log=${KEEPALIVE_LOG:-/var/openhands/keepalive.log}
+  mkdir -p "$dir" || c_die "建不了 $dir"
+  touch "$log" 2>/dev/null || log=/tmp/oh_keepalive.log
+
+  cat > "$dir/oh_keepalive.sh" <<'KEEPALIVE_SCRIPT'
+#!/usr/bin/env bash
+# 定期打一次 bash API，把 agent-server 的 idle_time 归零（阈值 OH_RUNTIME_IDLE_TIMEOUT_SECONDS）
+set -u
+BASE=${KEEPALIVE_BASE:-http://127.0.0.1:60000}
+INTERVAL=${KEEPALIVE_INTERVAL:-240}
+LOG=${KEEPALIVE_LOG:-/var/openhands/keepalive.log}
+touch "$LOG" 2>/dev/null || LOG=/tmp/oh_keepalive.log
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG" 2>/dev/null; }
+get_key() {
+  local k
+  k=$(tr '\0' '\n' < /proc/1/environ 2>/dev/null | sed -n 's/^SESSION_API_KEY=//p')
+  [ -z "$k" ] && k=$(tr '\0' '\n' < /proc/44/environ 2>/dev/null | sed -n 's/^SESSION_API_KEY=//p')
+  printf '%s' "$k"
+}
+get_idle() { curl -sS -m 5 "$BASE/server_info" 2>/dev/null | sed -n 's/.*"idle_time": *\([0-9.]*\).*/\1/p'; }
+log "keepalive start pid=$$ interval=${INTERVAL}s"
+fail=0
+while :; do
+  k=$(get_key)
+  code=$(curl -sS -m 20 -o /dev/null -w '%{http_code}' \
+    -H "X-Session-API-Key: $k" -H 'Content-Type: application/json' \
+    -X POST "$BASE/api/bash/execute_bash_command" -d '{"command":"true","timeout":10}' 2>/dev/null)
+  idle=$(get_idle)
+  log "poke http=${code:-000} idle=${idle:-?}s"
+  if [ "${code:-000}" = "200" ]; then fail=0; sleep "$INTERVAL"
+  else fail=$((fail+1)); log "WARN poke failed (${fail})"; sleep 30; fi
+  if [ "$(wc -l <"$LOG" 2>/dev/null || echo 0)" -gt 5000 ]; then
+    tail -n 1000 "$LOG" >"$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG"
+  fi
+done
+KEEPALIVE_SCRIPT
+
+  cat > "$dir/oh_keepalive_watchdog.sh" <<'KEEPALIVE_WDOG'
+#!/usr/bin/env bash
+# 守护：oh_keepalive.sh 挂了就拉起来
+set -u
+SELF=$(cd "$(dirname "$0")" && pwd)/oh_keepalive.sh
+LOG=${KEEPALIVE_LOG:-/var/openhands/keepalive.log}
+touch "$LOG" 2>/dev/null || LOG=/tmp/oh_keepalive.log
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG" 2>/dev/null; }
+log "watchdog start pid=$$"
+while :; do
+  if ! pgrep -f "bash .*oh_keepalive\.sh$" >/dev/null 2>&1; then
+    setsid nohup /usr/bin/env bash "$SELF" >>"$LOG" 2>&1 </dev/null &
+    log "watchdog: (re)started keepalive pid=$!"
+  fi
+  sleep 60
+done
+KEEPALIVE_WDOG
+
+  cat > "$dir/status.sh" <<'KEEPALIVE_STATUS'
+#!/usr/bin/env bash
+echo "time   : $(date -u +%FT%TZ)"
+pgrep -fa "oh_keepalive(_watchdog)?\.sh" 2>/dev/null | cut -c1-90 | sed 's/^/  /' || echo "  (未运行)"
+curl -sS -m 5 http://127.0.0.1:60000/server_info 2>/dev/null | python3 -c \
+  "import json,sys;d=json.load(sys.stdin);print('  idle %.0fs（阈值 1200s）, uptime %.1f min'%(d['idle_time'],d['uptime']/60))" 2>/dev/null
+tail -4 /var/openhands/keepalive.log 2>/dev/null | sed 's/^/  /'
+KEEPALIVE_STATUS
+
+  chmod +x "$dir"/*.sh
+  if pgrep -f "bash .*oh_keepalive\.sh$" >/dev/null 2>&1; then
+    c_ok "keepalive 已在运行（pid $(pgrep -f "bash .*oh_keepalive\.sh$" | head -1)）"
+  else
+    KEEPALIVE_INTERVAL="$KEEPALIVE_INTERVAL" KEEPALIVE_LOG="$log" \
+      setsid nohup /usr/bin/env bash "$dir/oh_keepalive_watchdog.sh" >>"$log" 2>&1 </dev/null &
+    sleep 4
+    if pgrep -f "bash .*oh_keepalive\.sh$" >/dev/null 2>&1; then
+      c_ok "keepalive 已启动（每 ${KEEPALIVE_INTERVAL}s 打一次，日志 $log）"
+    else
+      c_warn "keepalive 没起来，看 $log"
+    fi
+  fi
+  local idle
+  idle=$(curl -sS -m 5 http://127.0.0.1:60000/server_info 2>/dev/null | sed -n 's/.*"idle_time": *\([0-9.]*\).*/\1/p')
+  echo "  当前 idle=${idle:-?}s（回收阈值 1200s）"
+  echo "  状态: $dir/status.sh   停止: $SELF --keepalive-stop"
+}
+
+keepalive_stop() {
+  pkill -f "bash .*oh_keepalive\.sh$" 2>/dev/null && c_ok "已停 keepalive" || c_warn "keepalive 没在跑"
+  pkill -f "oh_keepalive_watchdog\.sh" 2>/dev/null && c_ok "已停 watchdog" || true
+}
+
 # ---------- 全自动 ----------
 auto_bust() {
   PORT=$(find_live_port)
@@ -1305,6 +1405,8 @@ stop_all() {
     [ -n "$p" ] && { port_busy "$p" && c_warn "端口 $p 上还有实例（不是本脚本起的，不动）" || true; }
   fi
   rm -f "$WORKDIR/bust.pid"
+  pkill -f "bash .*oh_keepalive\.sh$" 2>/dev/null || true
+  pkill -f "oh_keepalive_watchdog\.sh" 2>/dev/null || true
   if [ -f "$WORKDIR/watch.pid" ] && kill "$(cat "$WORKDIR/watch.pid")" 2>/dev/null; then
     c_ok "已停 watch 守护 PID=$(cat "$WORKDIR/watch.pid")"; rm -f "$WORKDIR/watch.pid"
   fi
@@ -1365,11 +1467,19 @@ if [ "$DO_STOP" = 1 ] || [ "$DO_UNINSTALL" = 1 ]; then
   [ "$DO_UNINSTALL" = 1 ] && { rm -rf "$WORKDIR"; c_ok "已删 $WORKDIR"; }
   exit 0
 fi
+if [ "$KEEPALIVE_STOP" = 1 ]; then keepalive_stop; exit 0; fi
 if [ "$WATCH" = 1 ]; then watch_start; exit 0; fi
-[ "$AUTO" = 1 ] && { auto_bust; exit 0; }
+[ "$AUTO" = 1 ] && { auto_bust; [ "$KEEPALIVE" = 1 ] && keepalive_install; exit 0; }
 [ "$DO_LIST" = 1 ] && { list_convs; exit 0; }
-[ -n "$DO_PATCH" ] && { patch_existing "$DO_PATCH"; exit 0; }
+[ -n "$DO_PATCH" ] && { patch_existing "$DO_PATCH"; [ "$KEEPALIVE" = 1 ] && keepalive_install; exit 0; }
 [ "$DO_VERIFY" = 1 ] && { do_verify; exit 0; }
+
+# --keepalive 单独用：只装保活，不建会话
+if [ "$KEEPALIVE" = 1 ] && [ "$AUTO" = 0 ] && [ -z "$DO_PATCH" ] && [ "$DO_LIST" = 0 ] \
+   && [ "$DO_VERIFY" = 0 ] && [ "$DO_PERSIST" = 0 ] && [ "$MODE" != standalone ]; then
+  keepalive_install
+  exit 0
+fi
 
 if [ "$SKILLS_ONLY" = 1 ]; then install_skills; echo; c_ok "只装 skill：$SKILLS_ROOT"; exit 0; fi
 [ "$SKILLS" = 1 ] && install_skills || true
@@ -1393,4 +1503,5 @@ fi
 
 live_bust
 [ "$DO_PERSIST" = 1 ] && install_persist
+[ "$KEEPALIVE" = 1 ] && keepalive_install
 exit 0
