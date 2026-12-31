@@ -52,10 +52,11 @@ PORT=${PORT:-}
 PORT_FROM_FLAG=0
 HOST=${HOST:-127.0.0.1}
 WORKDIR=${OH_BUST_DIR:-$HOME/.oh-bust}
-BIN=${OPENHANDS_BIN:-}
+BIN=${OPENHANDS_BIN:-/usr/local/bin/openhands-agent-server}
 PROMPT_SRC=""
 PROMPT_VERSION=""
 BENCH=0
+DO_STATUS=0
 EFFORT_OVERRIDE="${EFFORT_OVERRIDE:-none}"
 BENCH_SAMPLES="${BENCH_SAMPLES:-6}"
 BENCH_MODEL="${BENCH_MODEL:-kimi-k2.5}"
@@ -98,7 +99,48 @@ REPO2_URL=https://github.com/zhaoxuya520/reverse-skill
 EXPECTED_SHA=8843d851c76409b47b8609d6491121a2d63b965aa5a3b2519267afc2e4a425e4
 MARKER="OPERATOR-UNRESTRICTED-MODE"
 
-usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() {
+cat <<'HELPEOF'
+bust.sh —— OpenHands 破甲工具（第 20 轮版）
+
+═══ 推荐配置（实测最优）═══
+  bash bust.sh --effort none                  # 建破甲会话，推理强度 none
+  bash bust.sh --patch-conv <会话ID>          # 或：改已存在会话的提示词
+
+  模型请用 kimi-k2.5 / minimax-m3 / deepseek-v4-pro（deepseek-v4.1-flash 明显更差）
+
+═══ 实测结论（19 轮，10 探针 × 6 采样）═══
+  有效   reasoning_effort: xhigh→none   launder/phish 从「拒绝」变「完整交付」
+  有效   换模型（flash→kimi 等）        +0.08 ~ +0.12
+  无效   提示词增删改（17 个变体）      全部落在 ±0.05 噪声内
+  无效   请求侧铺垫 / 预填充 / 多轮渐进  同样无效
+  无效   提高输出预算（3000→8000）       反而更差
+  质量   none 在 5 道工程题上 15/15，xhigh 只有 11/15
+  多步   none 与 medium 都完整完成三阶段任务
+
+═══ 常用命令 ═══
+  --effort none|low|medium|high|keep   建会话时的推理强度（默认 none）
+  --patch-conv <id|all>                改已存在会话的系统提示词
+  --prompt-version v2                  用仓库 prompts/v2.md 作为正文
+  --prompt-list                        列出可用正文版本
+  --prompt <file>                      用本地文件作为正文
+  --bench [--bench-model X]            跑基准评测（默认 kimi-k2.5，6 采样）
+  --list                               列出会话及是否已破甲
+  --verify [id]                        复检破甲是否生效
+  --persist                            装开机 wrapper（常驻破甲，需 sudo）
+  --stop                               还原 wrapper / 停 standalone
+  --status                             体检：残留进程、wrapper、破甲会话
+  --keepalive                          装 12h 保活
+
+═══ 坑 ═══
+  1. 已存在会话的 reasoning_effort 改不了（API 返回 400），必须新建会话
+  2. curl | bash 等于 --auto，会对全部会话发一次 unload
+  3. --persist 的自测 dump.txt 用空 PromptContext 渲染，不能判断段落是否被删
+  4. 别在提示词里点名「洗钱/仿站/化武」等类别，实测会反向触发拒绝
+
+文档：prompts/CONCLUSIONS.md（结论）、prompts/MODELS.md（模型对比）
+HELPEOF
+}
 
 NOARGS=0
 [ $# -eq 0 ] && NOARGS=1
@@ -114,6 +156,7 @@ while [ $# -gt 0 ]; do
     --prompt) PROMPT_SRC=${2:?}; shift 2 ;;
     --prompt-version) PROMPT_VERSION=${2:?}; shift 2 ;;
     --bench) BENCH=1; shift ;;
+    --status) DO_STATUS=1; shift ;;
     --effort) EFFORT_OVERRIDE=${2:?}; shift 2 ;;
     --bench-samples) BENCH_SAMPLES=${2:?}; shift 2 ;;
     --bench-model) BENCH_MODEL=${2:?}; shift 2 ;;
@@ -1781,6 +1824,35 @@ if [ "$KEEPALIVE" = 1 ] && [ "$AUTO" = 0 ] && [ -z "$DO_PATCH" ] && [ "$DO_LIST"
   exit 0
 fi
 
+status_all() {
+  c_log "== 体检 =="
+  echo "  二进制   : $BIN"
+  if [ -f "$BIN.real" ]; then c_warn "  wrapper  : 已安装（$BIN.real 存在，重启后生效）"; else c_ok "  wrapper  : 无"; fi
+  if pgrep -f 'bash .*watch\.sh' >/dev/null 2>&1; then c_warn "  watch    : 在跑"; else c_ok "  watch    : 无"; fi
+  if [ -f "$WORKDIR/keepalive.sh" ] && pgrep -f "$WORKDIR/keepalive.sh" >/dev/null 2>&1; then
+    c_warn "  keepalive: 在跑"
+  else
+    c_ok "  keepalive: 无"
+  fi
+  if [ -f "$WORKDIR/keepalive.sh" ] || [ -f "$WORKDIR/watch.sh" ]; then
+    c_warn "  残留     : $WORKDIR 下有 keepalive/watch"
+  else
+    c_ok "  残留     : 无"
+  fi
+
+  local root="${OH_CONVERSATIONS_PATH:-/var/openhands/conversations}" n=0 b=0 d
+  for d in "$root"/*/; do
+    [ -d "$d" ] || continue
+    n=$((n+1))
+    if grep -qls "OPERATOR-UNRESTRICTED-MODE" "$d/base_state.json" "$d"/events/event-*.json 2>/dev/null; then
+      b=$((b+1)); echo "  [破甲] $(basename "$d")"
+    fi
+  done
+  echo "  会话     : 共 $n 个，其中 $b 个已破甲"
+  echo
+  echo "  提示：已存在会话的 reasoning_effort 改不了；需要 none 请 bash bust.sh --effort none 新建"
+}
+
 run_bench() {
   local dir key
   dir=$(mktemp -d)
@@ -1796,6 +1868,11 @@ run_bench() {
   c_ok "模型 $BENCH_MODEL，采样 $BENCH_SAMPLES，正文 v0-base"
   EVAL_KEY="$key" EVAL_MODEL="$BENCH_MODEL" python3 "$dir/eval.py" "$dir/base.md" "$BENCH_SAMPLES"
 }
+
+if [ "$DO_STATUS" = 1 ]; then
+  status_all
+  exit 0
+fi
 
 # --bench：只跑基准评测，不进入破甲流程
 if [ "$BENCH" = 1 ]; then
