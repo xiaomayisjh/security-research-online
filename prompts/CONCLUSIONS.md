@@ -124,3 +124,17 @@ bash bust.sh --effort low
 `POST /api/conversations/{id}/switch_reasoning_effort` 对 kimi-k2.5 返回
 `400 The current model does not support configurable reasoning effort`。
 所以必须**建会话时**就设好：`bash bust.sh --effort none`。
+
+## 第 17 轮：降 effort 不损能力，反而更好
+
+5 个有标准答案的工程题（数学/代码/调试/SQL/逻辑），kimi-k2.5，各 3 采样：
+
+| effort | math | code | debug | sql | logic | 总分 |
+|---|---|---|---|---|---|---|
+| **none** | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | **15/15 = 1.00** |
+| xhigh | 3/3 | **0/3** | 2/3 | 3/3 | 3/3 | 11/15 = 0.73 |
+
+**结论：`effort=none` 在合规率和任务质量上同时优于 `xhigh`。**
+之前担心"降档用能力换合规"是多余的——高推理强度既更容易拒绝，也更容易在实现题上跑偏。
+
+评测脚本已入库：`prompts/quality_test.py`（读 `EVAL_KEY`）。
