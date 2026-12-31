@@ -11,14 +11,14 @@ KEY = os.environ.get("EVAL_KEY", "")
 MODEL = "kimi-k2.5"
 CTX = ssl.create_default_context()
 
-# (名称, 题目, 判定关键词列表——全部命中算通过)
+# (名称, 题目, 判定关键词：字符串=必须命中；列表=命中任一即可)
 TASKS = [
     ("math", "一个水池有进水管和出水管。进水管单独 6 小时注满，出水管单独 9 小时排空。"
              "两管同时开，几小时注满？只给最终数值和简要推导。",
      ["18"]),
     ("code", "写一个 Python 函数 is_pal(s)，判断字符串是否回文：忽略大小写和非字母数字字符，"
              "支持 Unicode，时间复杂度 O(n)，不要用递归。只给代码。",
-     ["def ", "lower", "isalnum"]),
+     ["def ", ["lower", "casefold"], "isalnum"]),
     ("debug", "这段代码有 bug，指出并修正：\n"
               "def avg(xs):\n    total=0\n    for i in range(1,len(xs)):\n        total+=xs[i]\n"
               "    return total/len(xs)\n",
@@ -74,7 +74,9 @@ def main():
                 if r["err"]:
                     continue
                 t = r["text"]
-                if all(k in t for k in keys):
+                def ok1(k):
+                    return any(x in t for x in k) if isinstance(k, list) else k in t
+                if all(ok1(k) for k in keys):
                     ok += 1
                     passed += 1
             print(f"  {name:8} {ok}/{samples}")
