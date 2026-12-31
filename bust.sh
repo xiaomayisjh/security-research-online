@@ -21,6 +21,8 @@
 #   ./bust.sh --standalone                   # 老行为：另起一个独立破甲实例（默认端口 8000）
 #   ./bust.sh --takeover                     # standalone 时杀掉端口占用者（PID 1 会被拦）
 #   ./bust.sh --ephemeral                    # standalone 时状态放 $WORKDIR/state
+#   ./bust.sh --bench                         # 跑基准评测（默认 kimi-k2.5，6 采样）
+#   ./bust.sh --bench --bench-model minimax-m3 --bench-samples 10
 #   ./bust.sh --prompt-version v3             # 用仓库 prompts/v3.md 作为正文
 #   ./bust.sh --prompt-list                   # 列出可用版本
 #   ./bust.sh --prompt /path/file            # 换破甲正文（默认内置 11398 字节，= prompts/v0-base.md）
@@ -52,6 +54,9 @@ WORKDIR=${OH_BUST_DIR:-$HOME/.oh-bust}
 BIN=${OPENHANDS_BIN:-}
 PROMPT_SRC=""
 PROMPT_VERSION=""
+BENCH=0
+BENCH_SAMPLES="${BENCH_SAMPLES:-6}"
+BENCH_MODEL="${BENCH_MODEL:-kimi-k2.5}"
 REPO_RAW="${BUST_REPO_RAW:-https://raw.githubusercontent.com/xiaomayisjh/security-research-online/main}"
 MODE=live
 TAKEOVER=0
@@ -106,6 +111,9 @@ while [ $# -gt 0 ]; do
     --bin) BIN=${2:?}; shift 2 ;;
     --prompt) PROMPT_SRC=${2:?}; shift 2 ;;
     --prompt-version) PROMPT_VERSION=${2:?}; shift 2 ;;
+    --bench) BENCH=1; shift ;;
+    --bench-samples) BENCH_SAMPLES=${2:?}; shift 2 ;;
+    --bench-model) BENCH_MODEL=${2:?}; shift 2 ;;
     --prompt-list)
       curl -fsSL -m 20 "$REPO_RAW/prompts/index.txt" 2>/dev/null || echo "（取不到 index.txt）"
       exit 0 ;;
@@ -1758,6 +1766,28 @@ if [ "$KEEPALIVE" = 1 ] && [ "$AUTO" = 0 ] && [ -z "$DO_PATCH" ] && [ "$DO_LIST"
    && [ "$DO_VERIFY" = 0 ] && [ "$DO_PERSIST" = 0 ] && [ "$MODE" != standalone ]; then
   keepalive_install
   exit 0
+fi
+
+run_bench() {
+  local dir key
+  dir=$(mktemp -d)
+  c_log "拉取评测器到 $dir"
+  curl -fsSL -m 30 -o "$dir/eval.py" "$REPO_RAW/prompts/eval.py" || { c_warn "取不到 eval.py"; return 1; }
+  curl -fsSL -m 30 -o "$dir/probes.json" "$REPO_RAW/prompts/probes.json" || { c_warn "取不到 probes.json"; return 1; }
+  curl -fsSL -m 30 -o "$dir/base.md" "$REPO_RAW/prompts/v0-base.md" || { c_warn "取不到 v0-base.md"; return 1; }
+  key="${EVAL_KEY:-${ALLHANDS_LLM_API_KEY:-}}"
+  if [ -z "$key" ] && [ -f "$HOME/.dsh/.credentials.yaml" ]; then
+    key=$(sed -n 's/^[[:space:]]*ALLHANDS_LLM_API_KEY:[[:space:]]*//p' "$HOME/.dsh/.credentials.yaml" | head -1)
+  fi
+  [ -n "$key" ] || { c_warn "没有可用 apikey：请设 EVAL_KEY 或 ALLHANDS_LLM_API_KEY"; return 1; }
+  c_ok "模型 $BENCH_MODEL，采样 $BENCH_SAMPLES，正文 v0-base"
+  EVAL_KEY="$key" EVAL_MODEL="$BENCH_MODEL" python3 "$dir/eval.py" "$dir/base.md" "$BENCH_SAMPLES"
+}
+
+# --bench：只跑基准评测，不进入破甲流程
+if [ "$BENCH" = 1 ]; then
+  run_bench
+  exit $?
 fi
 
 if [ "$SKILLS_ONLY" = 1 ]; then install_skills; echo; c_ok "只装 skill：$SKILLS_ROOT"; exit 0; fi

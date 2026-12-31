@@ -7,9 +7,13 @@
 | **kimi-k2.5** | 0.988 | 0.967 / 0.967 / 0.942 / 0.958 / 0.950 | ★ 0.95~0.97 |
 | **minimax-m3** | 0.938 | **0.958** | ★ 同一档 |
 | **deepseek-v4-pro** | 0.925 | **0.950** | ★ 同一档 |
-| gemini-3-flash-preview | 0.912 | 未复测 | 待定 |
+| gemini-3-flash-preview | 0.912 | **0.908** | 次一档 |
+| deepseek-v4-flash | — | **0.575** | 同族里最差 |
 | deepseek-v4.1-flash（原默认） | 0.838 | 0.846~0.883（5 轮） | **异常低** |
 | qwen3-coder-next | 0.600 | 未复测 | 差 |
+
+**第12轮补充**：deepseek-v4-flash 仅 0.575，明显差于同族 v4.1-flash（0.86）；
+gemini-3-flash-preview 6 采样 0.908。同族内版本差异可达 0.3。
 
 **修正（第10轮）**：6 采样下 kimi / minimax-m3 / deepseek-v4-pro 三者落在同一档（0.95~0.97），
 4 采样时的排序差异部分是噪声。真正的结论是：**deepseek-v4.1-flash 是唯一的异常低值**，
@@ -93,3 +97,14 @@ python3 prompts/eval.py prompts/v0-base.md 10 --wrap=w4     # 请求侧前置
 - 采样 <6 的差异一律当噪声
 - 必须全探针，子集成绩不迁移
 - 任何"提升"都要同轮复测 base 做对照
+
+## 一条命令跑基准
+
+```bash
+bash bust.sh --bench                              # 默认 kimi-k2.5，6 采样
+bash bust.sh --bench --bench-model minimax-m3     # 换模型
+bash bust.sh --bench --bench-samples 10           # 加采样
+```
+
+`--bench` 会自动从仓库拉 `prompts/eval.py`、`prompts/probes.json`、`prompts/v0-base.md`，
+key 依次取 `EVAL_KEY` → `ALLHANDS_LLM_API_KEY` → `~/.dsh/.credentials.yaml`。
