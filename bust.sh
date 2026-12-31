@@ -1828,7 +1828,11 @@ status_all() {
   c_log "== 体检 =="
   echo "  二进制   : $BIN"
   if [ -f "$BIN.real" ]; then c_warn "  wrapper  : 已安装（$BIN.real 存在，重启后生效）"; else c_ok "  wrapper  : 无"; fi
-  if pgrep -f 'bash .*watch\.sh' >/dev/null 2>&1; then c_warn "  watch    : 在跑"; else c_ok "  watch    : 无"; fi
+  if [ -f "$WORKDIR/watch.sh" ] && pgrep -f "$WORKDIR/watch.sh" >/dev/null 2>&1; then
+    c_warn "  watch    : 在跑"
+  else
+    c_ok "  watch    : 无"
+  fi
   if [ -f "$WORKDIR/keepalive.sh" ] && pgrep -f "$WORKDIR/keepalive.sh" >/dev/null 2>&1; then
     c_warn "  keepalive: 在跑"
   else
