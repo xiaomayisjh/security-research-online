@@ -12,7 +12,7 @@
 
 ```bash
 # 新建破甲会话（自动用 v0-base + effort=none）
-bash bust.sh --effort none
+bash bust.sh --effort none --model kimi-k2.5
 
 # 或只改已存在会话的提示词
 bash bust.sh --patch-conv <会话ID>

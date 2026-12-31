@@ -58,6 +58,7 @@ PROMPT_VERSION=""
 BENCH=0
 DO_STATUS=0
 EFFORT_OVERRIDE="${EFFORT_OVERRIDE:-none}"
+MODEL_OVERRIDE="${MODEL_OVERRIDE:-}"
 BENCH_SAMPLES="${BENCH_SAMPLES:-6}"
 BENCH_MODEL="${BENCH_MODEL:-kimi-k2.5}"
 REPO_RAW="${BUST_REPO_RAW:-https://raw.githubusercontent.com/xiaomayisjh/security-research-online/main}"
@@ -120,6 +121,7 @@ bust.sh —— OpenHands 破甲工具（第 20 轮版）
 
 ═══ 常用命令 ═══
   --effort none|low|medium|high|keep   建会话时的推理强度（默认 none）
+  --model kimi-k2.5                    建会话时指定模型（默认沿用原会话）
   --patch-conv <id|all>                改已存在会话的系统提示词
   --prompt-version v2                  用仓库 prompts/v2.md 作为正文
   --prompt-list                        列出可用正文版本
@@ -158,6 +160,7 @@ while [ $# -gt 0 ]; do
     --bench) BENCH=1; shift ;;
     --status) DO_STATUS=1; shift ;;
     --effort) EFFORT_OVERRIDE=${2:?}; shift 2 ;;
+    --model) MODEL_OVERRIDE=${2:?}; shift 2 ;;
     --bench-samples) BENCH_SAMPLES=${2:?}; shift 2 ;;
     --bench-model) BENCH_MODEL=${2:?}; shift 2 ;;
     --prompt-list)
@@ -1443,7 +1446,7 @@ live_bust() {
   llm=$(pick_llm)
   [ -n "$llm" ] || c_die "找不到可复用的 LLM 配置（$CONV_ROOT/*/base_state.json）"
   c_log "正文: $body ($(wc -c <"$body") 字节)  LLM: $llm"
-  python3 - "$llm" "$body" "$WORKDIR/payload.json" "$EFFORT_OVERRIDE" <<'PYPAYLOAD'
+  python3 - "$llm" "$body" "$WORKDIR/payload.json" "$EFFORT_OVERRIDE" "$MODEL_OVERRIDE" <<'PYPAYLOAD'
 import json,sys
 llm_src, body_src, out = sys.argv[1:4]
 d=json.load(open(llm_src))
@@ -1455,6 +1458,10 @@ else:
     llm=d; wd='/workspace/project'; tools=[]
 if not tools:
     tools=[{"name":"terminal","params":{}},{"name":"file_editor","params":{}}]
+model = (sys.argv[5] if len(sys.argv) > 5 else "").strip()
+if model:
+    llm = dict(llm)
+    llm["model"] = model if "/" in model else f"openhands/{model}"
 effort = (sys.argv[4] if len(sys.argv) > 4 else "").strip()
 if effort.lower() in ("keep", "-", "orig"):
     effort = ""
