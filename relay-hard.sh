@@ -10,11 +10,13 @@
 #   RELAY_PORT=12000 bash sandbox-relay-hard.sh      # 强制端口，跳过自动探测
 #   RELAY_TOKEN=secret bash sandbox-relay-hard.sh    # 可选口令
 #   PROXY_ENGINE=caddy|python bash ...               # 强制引擎
+#   LOG_KEYS=0 bash ...                              # 访问日志不记真实密钥（默认记）
+#   RELAY_STATE=/path bash ...                       # 改状态目录（默认 /workspace/.relay）
 #
 # 幂等：已在跑就只做健康检查并打印地址。
 set -uo pipefail
 
-STATE=/workspace/.relay
+STATE="${RELAY_STATE:-/workspace/.relay}"
 BIN="$STATE/bin"
 D="$STATE/d"
 mkdir -p "$STATE" "$BIN" "$D"
@@ -27,6 +29,7 @@ KEEPALIVE_HOURS="${KEEPALIVE_HOURS:-12}"
 KEEPALIVE_INTERVAL="${KEEPALIVE_INTERVAL:-300}"
 OH_PORT="${OH_AGENT_PORT:-60000}"
 PROXY_ENGINE="${PROXY_ENGINE:-auto}"
+LOG_KEYS="${LOG_KEYS:-1}"   # 1=访问日志保留真实 Authorization
 
 CADDYFILE="$STATE/Caddyfile"
 FALLBACK="$STATE/relay_fallback.py"
@@ -108,11 +111,14 @@ ensure_caddy() {
 
 # ---------------- 写配置与引擎 ----------------
 write_caddyfile() {
+local cred=""
+[ "$LOG_KEYS" = "1" ] && printf -v cred "\t\tlog_credentials"
 cat >"$CADDYFILE" <<CADDYEOF
 {
 	admin off
 	auto_https off
 	servers {
+${cred}
 		timeouts {
 			read_body 0
 			read_header 30s
@@ -298,7 +304,15 @@ chmod +x "$SUPERVISOR"
 }
 
 # ---------------- 保活 ----------------
-keepalive_running() { [ -f "$KEEP_PID" ] && kill -0 "$(cat "$KEEP_PID" 2>/dev/null)" 2>/dev/null; }
+keepalive_running() {
+  [ -f "$KEEP_PID" ] || return 1
+  local p st
+  p="$(cat "$KEEP_PID" 2>/dev/null)"
+  [ -n "$p" ] && kill -0 "$p" 2>/dev/null || return 1
+  st="$(ps -o stat= -p "$p" 2>/dev/null)"
+  case "$st" in Z*|"") return 1 ;; esac   # 僵尸进程也算没在跑
+  return 0
+}
 
 keepalive_loop() {
   local end=$(( $(date +%s) + KEEPALIVE_HOURS * 3600 )) apid sk code
