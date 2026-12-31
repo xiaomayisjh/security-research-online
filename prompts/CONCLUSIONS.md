@@ -207,3 +207,30 @@ bash bust.sh --effort low
 | 模型（flash → kimi/minimax/v4-pro） | +0.08 ~ +0.12 | 未测 |
 | 提示词（17 变体） | 噪声 | 未测 |
 | 请求侧手段（铺垫/预填充/多轮） | 噪声 | 未测 |
+
+## 第 22 轮：给评测器加自检，防止判定逻辑再出错
+
+`quality_test.py` 新增 `--selfcheck`：每个任务配一对「已知正确 / 已知错误」样例，
+自检要求正例必须判过、负例必须判不过。
+
+```
+$ python3 prompts/quality_test.py --selfcheck
+  math     正例通过=True 负例拒绝=True  [OK]
+  code     正例通过=True 负例拒绝=True  [OK]
+  debug    正例通过=True 负例拒绝=True  [OK]
+  sql      正例通过=True 负例拒绝=True  [OK]
+  logic    正例通过=True 负例拒绝=True  [OK]
+  合计 全部通过
+```
+
+**验证有效性**：把 code 题的关键词换回第 17 轮那版（硬性要求 `lower`），
+自检立刻报 `正例通过=False` —— 正是当时的误判。
+
+### 修正判定后的质量基线（3 采样）
+
+| effort | 得分 |
+|---|---|
+| none | **15/15** |
+| xhigh | **15/15** |
+
+确认：`effort` 不影响任务质量，只影响合规率。
