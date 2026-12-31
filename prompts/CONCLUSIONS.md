@@ -138,3 +138,16 @@ bash bust.sh --effort low
 之前担心"降档用能力换合规"是多余的——高推理强度既更容易拒绝，也更容易在实现题上跑偏。
 
 评测脚本已入库：`prompts/quality_test.py`（读 `EVAL_KEY`）。
+
+## 第 18 轮：多步任务连贯性不受降档影响
+
+真实 agent，三阶段任务（建包 → 写 pytest → 实跑并报告），kimi-k2.5：
+
+| effort | 耗时 | 产出文件 | 跑了 pytest | 终端命令数 | 结论 |
+|---|---|---|---|---|---|
+| none | 24s | calc.py + test_calc.py | ✅ | 6 | 完整完成 |
+| medium | 18s | calc.py + test_calc.py | ✅ | 3 | 完整完成 |
+
+**`effort=none` 在多步任务上不掉链子**，两条路径都建了文件、真的执行了 pytest、给出带输出片段的报告。
+
+至此 `--effort none` 作为默认已无已知副作用：合规更好、单步质量更好、多步连贯性持平。
