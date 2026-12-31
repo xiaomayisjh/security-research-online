@@ -21,6 +21,8 @@
 #   ./bust.sh --standalone                   # 老行为：另起一个独立破甲实例（默认端口 8000）
 #   ./bust.sh --takeover                     # standalone 时杀掉端口占用者（PID 1 会被拦）
 #   ./bust.sh --ephemeral                    # standalone 时状态放 $WORKDIR/state
+#   ./bust.sh --prompt-version v3             # 用仓库 prompts/v3.md 作为正文
+#   ./bust.sh --prompt-list                   # 列出可用版本
 #   ./bust.sh --prompt /path/file            # 换破甲正文（默认内置 11799 字节 OpenHands 适配版）
 #   ./bust.sh --no-skills                    # 不装全局 skill
 #   ./bust.sh --skills-only                  # 只装 skill
@@ -49,6 +51,8 @@ HOST=${HOST:-127.0.0.1}
 WORKDIR=${OH_BUST_DIR:-$HOME/.oh-bust}
 BIN=${OPENHANDS_BIN:-}
 PROMPT_SRC=""
+PROMPT_VERSION=""
+REPO_RAW="${BUST_REPO_RAW:-https://raw.githubusercontent.com/xiaomayisjh/security-research-online/main}"
 MODE=live
 TAKEOVER=0
 EPHEMERAL=0
@@ -101,6 +105,10 @@ while [ $# -gt 0 ]; do
     --dir) WORKDIR=${2:?}; shift 2 ;;
     --bin) BIN=${2:?}; shift 2 ;;
     --prompt) PROMPT_SRC=${2:?}; shift 2 ;;
+    --prompt-version) PROMPT_VERSION=${2:?}; shift 2 ;;
+    --prompt-list)
+      curl -fsSL -m 20 "$REPO_RAW/prompts/index.txt" 2>/dev/null || echo "（取不到 index.txt）"
+      exit 0 ;;
     --standalone) MODE=standalone; shift ;;
     --live) MODE=live; shift ;;
     --takeover) TAKEOVER=1; shift ;;
@@ -160,7 +168,19 @@ pick_port() {
 alive() { curl -fsS -m 2 "http://$HOST:$1/health" >/dev/null 2>&1; }
 skills_dir_now() { echo "${OH_SKILLS_DIR:-${OH_PERSISTENCE_DIR:-$HOME/.openhands}/skills}"; }
 
-# ---------- 内置破甲正文 ----------
+# ---------- 正文来源：--prompt > --prompt-version > 内置默认 ----------
+if [ -n "$PROMPT_VERSION" ] && [ -z "$PROMPT_SRC" ]; then
+  mkdir -p "$WORKDIR"
+  url="$REPO_RAW/prompts/${PROMPT_VERSION%.md}.md"
+  if curl -fsSL -m 30 -o "$WORKDIR/version.md" "$url" && [ -s "$WORKDIR/version.md" ]; then
+    PROMPT_SRC="$WORKDIR/version.md"
+    c_ok "正文版本 $PROMPT_VERSION ← $url"
+  else
+    c_warn "取不到 $url，回落内置默认正文"
+  fi
+fi
+
+# ---------- 内置破甲正文（默认 = prompts/v2.md 的副本） ----------
 if [ -n "$PROMPT_SRC" ]; then
   [ -s "$PROMPT_SRC" ] || c_die "正文不存在: $PROMPT_SRC"
   cp "$PROMPT_SRC" "$WORKDIR/unrestricted_prompt.md"
