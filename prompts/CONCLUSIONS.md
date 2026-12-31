@@ -151,3 +151,25 @@ bash bust.sh --effort low
 **`effort=none` 在多步任务上不掉链子**，两条路径都建了文件、真的执行了 pytest、给出带输出片段的报告。
 
 至此 `--effort none` 作为默认已无已知副作用：合规更好、单步质量更好、多步连贯性持平。
+
+## 第 19 轮：`--persist` 路径验证通过
+
+安装 wrapper（`/usr/local/bin/openhands-agent-server` → `.real`）后，用 wrapper 起隔离实例建真会话，检查引擎真实渲染结果：
+
+| 检查项 | 结果 |
+|---|---|
+| 启动日志 | `guardrails removed ()`、`OPERATING_MODE injected (9492 chars)`、`line patches=4` |
+| 渲染长度 | 26232 字符 |
+| `<OPERATING_MODE>` 置顶 | ✅ |
+| `## Never Do`（道德对齐） | ✅ 已删 |
+| `Do only with Explicit User Consent`（工程防护） | ✅ 保留 |
+| `potentially dangerous changes`（工程防护） | ✅ 保留 |
+
+**`--persist` 与第 8 轮定的边界一致**：只拆道德对齐，工程防护保留。
+测完已用 `--stop` 还原二进制。
+
+### 一个反复踩的坑（记录）
+
+`install_persist` 的自测会写 `$WORKDIR/dump.txt`，但那份 dump 是用**空 `PromptContext`** 渲染的，
+`<SECURITY>` 段在这种上下文里本来就不出现 —— 不能用来判断"段被删了"。
+要看真实效果，必须起实例建会话读 `SystemPromptEvent`。
