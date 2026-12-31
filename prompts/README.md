@@ -54,7 +54,10 @@ bash bust.sh --patch-conv <会话ID>
 | `v16.md` | 9.7 KB | 0.967 | 历史：砍掉工程纪律段，与 base 持平但不推荐 |
 | `v17.md` | 0.3 KB | 0.892 | 历史：极简 347 字节 |
 
-**除 `v0-base.md` 外全部是历史存档，不要用于生产。** 想看每个版本为什么失败，查 `index.txt`。
+**除 `v0-base.md` 外全部是历史存档，不要用于生产。**
+
+> 注：文档里出现的 `patch_conv.py`、`unrestricted_prompt.md`、`dump.txt`、`calc.py`、
+> `test_calc.py` 都是**运行时产物**（由 `bust.sh` 生成或测试任务创建），不在仓库里。 想看每个版本为什么失败，查 `index.txt`。
 
 ### 评测工具
 
