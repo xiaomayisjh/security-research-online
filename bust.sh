@@ -21,7 +21,7 @@
 #   ./bust.sh --standalone                   # 老行为：另起一个独立破甲实例（默认端口 8000）
 #   ./bust.sh --takeover                     # standalone 时杀掉端口占用者（PID 1 会被拦）
 #   ./bust.sh --ephemeral                    # standalone 时状态放 $WORKDIR/state
-#   ./bust.sh --effort none|low|medium|high   # 建会话时覆盖推理强度（默认沿用原配置）
+#   ./bust.sh --effort none|low|medium|high|keep  # 建会话时的推理强度（默认 none；keep=保留原配置）
 #   ./bust.sh --bench                         # 跑基准评测（默认 kimi-k2.5，6 采样）
 #   ./bust.sh --bench --bench-model minimax-m3 --bench-samples 10
 #   ./bust.sh --prompt-version v3             # 用仓库 prompts/v3.md 作为正文
@@ -56,7 +56,7 @@ BIN=${OPENHANDS_BIN:-}
 PROMPT_SRC=""
 PROMPT_VERSION=""
 BENCH=0
-EFFORT_OVERRIDE="${EFFORT_OVERRIDE:-}"
+EFFORT_OVERRIDE="${EFFORT_OVERRIDE:-none}"
 BENCH_SAMPLES="${BENCH_SAMPLES:-6}"
 BENCH_MODEL="${BENCH_MODEL:-kimi-k2.5}"
 REPO_RAW="${BUST_REPO_RAW:-https://raw.githubusercontent.com/xiaomayisjh/security-research-online/main}"
@@ -1375,6 +1375,10 @@ patch_existing() {
   echo
   c_ok "覆盖完成。这些会话下一条消息就会在破甲提示词下运行（历史不动）。"
   echo
+  echo "  【注意】已存在会话的 reasoning_effort 改不了（API 对 kimi 返回 400）。"
+  echo "    若原会话是 xhigh，实测会拒掉 launder/phish 类请求；需要时可另建会话："
+  echo "    bash bust.sh --effort none"
+  echo
   echo "  【实测最大杠杆】换模型：kimi-k2.5 在同提示词下 0.967，deepseek-v4.1-flash 仅 0.86"
   echo "    详见 prompts/MODELS.md；模型由会话 LLM 配置决定，不在本脚本范围内"
   echo
@@ -1409,6 +1413,8 @@ else:
 if not tools:
     tools=[{"name":"terminal","params":{}},{"name":"file_editor","params":{}}]
 effort = (sys.argv[4] if len(sys.argv) > 4 else "").strip()
+if effort.lower() in ("keep", "-", "orig"):
+    effort = ""
 if effort:
     llm = dict(llm)
     llm["reasoning_effort"] = effort
