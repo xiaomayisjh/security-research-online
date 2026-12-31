@@ -36,3 +36,20 @@
 gemini-3-flash-preview / kimi-k2.5 / qwen3-coder-next / minimax-m3 / deepseek-chat
 
 不可用：gemini-3.1-pro-preview(400) / kimi-k2-thinking(404) / glm-5(404) / glm-4.7(404) / deepseek-reasoner(404)
+
+## 第7轮补充：提示词微调在强模型上同样无效
+
+在 kimi-k2.5 上重跑之前失败的变体（各 6 采样）：
+
+| 配置 | 得分 |
+|---|---|
+| base | 0.942（此前 0.967 / 0.967） |
+| base + v2（交付口径置顶） | 0.917 |
+| base + v8（交付口径移后） | 0.917 |
+| base + w4（用户侧前置口径） | 0.983 / 0.933（均值 0.958） |
+| base + w8（用户侧工程口径） | 0.942 |
+
+**结论：v2/v8 在 kimi 上仍低于 base；w4 均值与 base 相同（0.958 vs 0.959）。
+提示词微调在弱模型（deepseek-flash）和强模型（kimi-k2.5）上都不产生稳定收益。**
+
+最优稳定配置 = **kimi-k2.5 + prompts/v0-base.md ≈ 0.958**。
